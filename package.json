@@ -7,6 +7,9 @@
     "pebble-watchface"
   ],
   "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {},
   "pebble": {
     "displayName": "TimeStyle",
@@ -314,6 +317,20 @@
           ]
         }
       ]
-    }
+    },
+    "usesPermissions": [
+      "Location",
+      "LocalNetwork",
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.open-meteo.com",
+            "freakified.github.io",
+            "timestyle-config.freakified.net"
+          ]
+        }
+      }
+    ]
   }
 }

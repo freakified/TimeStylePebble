@@ -166,12 +166,32 @@ void StatusBar_deinit(void) {
 }
 
 void StatusBar_redraw(void) {
+  static int previousState = -1;
+  static GColor previousColor;
+  static GColor previousBackground;
+  int state = !settings.enableStatusBar ? 0 :
+              !bluetooth_connection_service_peek() ? 1 :
+              quiet_time_is_active() ? 2 :
+              settings.statusShowConnection ? 3 : 0;
+  bool changed = state != previousState ||
+                 !gcolor_equal(previousColor, settings.timeColor) ||
+                 !gcolor_equal(previousBackground, settings.timeBgColor);
   update_icon_color();
 
 #ifndef PBL_ROUND
-  layer_set_frame(statusBarLayer, statusbar_frame());
+  GRect frame = statusbar_frame();
+  GRect previousFrame = layer_get_frame(statusBarLayer);
+  if (!grect_equal(&frame, &previousFrame)) {
+    layer_set_frame(statusBarLayer, frame);
+    changed = true;
+  }
 #endif
 
-  layer_set_hidden(statusBarLayer, !settings.enableStatusBar);
-  layer_mark_dirty(statusBarLayer);
+  if (changed) {
+    layer_set_hidden(statusBarLayer, state == 0);
+    layer_mark_dirty(statusBarLayer);
+    previousState = state;
+    previousColor = settings.timeColor;
+    previousBackground = settings.timeBgColor;
+  }
 }

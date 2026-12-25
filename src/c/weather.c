@@ -1,5 +1,6 @@
 #include <pebble.h>
 #include "weather.h"
+#include "util.h"
 
 WeatherInfo Weather_weatherInfo;
 
@@ -23,6 +24,7 @@ static const uint32_t s_conditionIcons[] = {
 
 // swaps *icon for the given condition's icon (NULL for no condition)
 static void load_condition_icon(GDrawCommandImage** icon, int conditionCode) {
+  gdraw_command_image_forget_palette(*icon);
   gdraw_command_image_destroy(*icon);
   *icon = NULL;
 
@@ -34,14 +36,26 @@ static void load_condition_icon(GDrawCommandImage** icon, int conditionCode) {
                             ? s_conditionIcons[conditionCode]
                             : RESOURCE_ID_WEATHER_GENERIC;
   *icon = gdraw_command_image_create_with_resource(resourceId);
+  if (!*icon) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "weather: cannot load condition icon %d",
+            conditionCode);
+  }
 }
 
 void Weather_setCurrentCondition(int conditionCode) {
+  if (Weather_weatherInfo.currentCondition == conditionCode &&
+      (conditionCode < 0 || Weather_currentWeatherIcon)) {
+    return;
+  }
   Weather_weatherInfo.currentCondition = conditionCode;
   load_condition_icon(&Weather_currentWeatherIcon, conditionCode);
 }
 
 void Weather_setForecastCondition(int conditionCode) {
+  if (Weather_weatherInfo.forecastCondition == conditionCode &&
+      (conditionCode < 0 || Weather_forecastWeatherIcon)) {
+    return;
+  }
   Weather_weatherInfo.forecastCondition = conditionCode;
   load_condition_icon(&Weather_forecastWeatherIcon, conditionCode);
 }

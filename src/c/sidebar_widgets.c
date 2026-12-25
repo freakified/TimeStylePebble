@@ -43,6 +43,9 @@ static MeasurementSystem distanceUnits;
 #endif
 static GDrawCommandImage *caloriesImage;
 static GDrawCommandImage *heartImage;
+static int currentHeartRate;
+static bool heartRateAvailable;
+static int heartRateMinute = -1;
 #endif
 
 #ifdef SIDEBAR_HAS_ALARMS
@@ -1823,6 +1826,9 @@ static bool is_widget_shown(SidebarWidgetType type) {
 static void refresh_health() {
   static int unitsMinute = -1;
 
+  if (dynamicSettings.enableHeartRate && heartRateMinute != currentMinuteOfDay) {
+    SidebarWidgets_refreshHeartRate();
+  }
   if (is_widget_shown(STEP_COUNTER)) {
     cached_health_sum_today(HealthMetricStepCount);
   }
@@ -1981,24 +1987,32 @@ static SidebarContent SleepTimer_getContent() {
   return content;
 }
 
+bool SidebarWidgets_refreshHeartRate(void) {
+  bool available = is_health_metric_accessible(HealthMetricHeartRateBPM);
+  int value = available
+                  ? (int)health_service_peek_current_value(HealthMetricHeartRateBPM)
+                  : 0;
+  available = available && value > 0;
+  bool changed = available != heartRateAvailable ||
+                 (available && value != currentHeartRate);
+  currentHeartRate = value;
+  heartRateAvailable = available;
+  heartRateMinute = currentMinuteOfDay;
+  return changed;
+}
+
 static SidebarContent HeartRate_getContent() {
   SidebarContent content = empty_content(SIDEBAR_CONTENT_ICON_VALUE);
   content.iconKind = SIDEBAR_ICON_IMAGE;
   content.icon = heartImage;
-  content.isLoading = !is_health_metric_accessible(HealthMetricHeartRateBPM);
+  content.isLoading = !heartRateAvailable;
 
   if (content.isLoading) {
     return content;
   }
 
-  int heartRate = health_service_peek_current_value(HealthMetricHeartRateBPM);
-  if (heartRate <= 0) {
-    content.isLoading = true;
-    return content;
-  }
-
   char heartRateText[16];
-  snprintf(heartRateText, sizeof(heartRateText), "%i", heartRate);
+  snprintf(heartRateText, sizeof(heartRateText), "%i", currentHeartRate);
   content.primary = same_text_candidates(heartRateText);
   return content;
 }

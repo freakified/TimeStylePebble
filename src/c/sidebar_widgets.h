@@ -122,6 +122,9 @@ void SidebarWidgets_init();
 void SidebarWidgets_deinit();
 void SidebarWidgets_updateFonts();
 void SidebarWidgets_updateTime(struct tm* timeInfo);
+#ifdef PBL_HEALTH
+bool SidebarWidgets_refreshHeartRate(void);
+#endif
 
 SidebarRenderSpec SidebarWidgets_makeRenderSpec(SidebarLayoutMode mode,
                                                 int contentWidth);

@@ -623,7 +623,7 @@ void Sidebar_deinit() {
   SidebarWidgets_deinit();
 }
 
-void Sidebar_redraw() {
+void Sidebar_applySettings(void) {
   sidebar_buildRegions();
 
 #ifndef PBL_ROUND
@@ -631,13 +631,39 @@ void Sidebar_redraw() {
 #endif
   layer_set_frame(hRegionLayer, hregion_frame());
   layer_set_hidden(hRegionLayer, hRegion.edge == REGION_EDGE_NONE);
+}
 
+void Sidebar_redraw() {
   layer_mark_dirty(vRegionLayer);
 
 #ifdef PBL_ROUND
   layer_mark_dirty(vRegionLayer2);
 #endif
   if (hRegion.edge != REGION_EDGE_NONE) {
+    layer_mark_dirty(hRegionLayer);
+  }
+}
+
+static bool region_has_widget(const SidebarRegion *region,
+                              SidebarWidgetType type) {
+  for (int i = 0; i < region->slotCount; ++i) {
+    if (region->slots[i] == type) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Sidebar_redrawWidget(SidebarWidgetType type) {
+  if (region_has_widget(&vRegion, type)) {
+    layer_mark_dirty(vRegionLayer);
+  }
+#ifdef PBL_ROUND
+  if (region_has_widget(&vRegion2, type)) {
+    layer_mark_dirty(vRegionLayer2);
+  }
+#endif
+  if (hRegion.edge != REGION_EDGE_NONE && region_has_widget(&hRegion, type)) {
     layer_mark_dirty(hRegionLayer);
   }
 }

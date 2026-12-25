@@ -16,6 +16,7 @@ extern void gdraw_command_image_recolor(GDrawCommandImage *img, GColor fill_colo
  * paper, like the battery's charging bolt halo, need the plain recolor.
  */
 extern void gdraw_command_image_recolor_icon(GDrawCommandImage *img, GColor fill_color, GColor stroke_color);
+void gdraw_command_image_forget_palette(GDrawCommandImage *img);
 
 /*
  * Returns the current time in Swatch Internet Time "beats"

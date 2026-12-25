@@ -42,6 +42,19 @@ static const int row_gap_percent[FACE_COUNT] = {
 };
 
 static GRect screen_rect;
+static FFillCache hours_cache;
+static FFillCache minutes_cache;
+static bool geometry_valid;
+static GRect geometry_bounds;
+static ClockFace geometry_face;
+static bool geometry_hours_bold;
+static bool geometry_minutes_bold;
+static RegionEdge geometry_edge;
+static int geometry_thickness;
+static int geometry_em;
+static fixed_t geometry_center_x;
+static fixed_t geometry_hours_baseline;
+static fixed_t geometry_minutes_baseline;
 
 typedef struct {
   fixed_t left, right; // from the pen origin
@@ -249,6 +262,14 @@ static void set_face_loaded(ClockFace face, bool bold, bool needed) {
 static void update_fonts() {
   ClockFace face = current_face();
 
+  if (geometry_valid &&
+      (geometry_face != face || geometry_hours_bold != settings.hoursBold ||
+       geometry_minutes_bold != settings.minutesBold)) {
+    fctx_clear_fill_cache(&hours_cache);
+    fctx_clear_fill_cache(&minutes_cache);
+    geometry_valid = false;
+  }
+
   // free what's no longer used before loading anything new, so a switch
   // never holds both the old and new faces at once
   for (int f = 0; f < FACE_COUNT; f++) {
@@ -266,6 +287,72 @@ static void update_fonts() {
 
   hours_font = faces[face][settings.hoursBold];
   minutes_font = faces[face][settings.minutesBold];
+}
+
+static void draw_cached_string(GContext *ctx, const char *text, FFont *font,
+                               fixed_t baseline, FFillCache *cache) {
+#ifdef PBL_COLOR
+  if (fctx_draw_cached_fill(ctx, cache, settings.timeColor)) {
+    return;
+  }
+#endif
+
+  // Drawing is single-threaded; spare the 2 KiB app stack this context.
+  static FContext fctx;
+  memset(&fctx, 0, sizeof(fctx));
+  fctx_init_context(&fctx, ctx);
+  if (!fctx.gctx) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "clock: cannot initialize renderer");
+    return;
+  }
+#ifdef PBL_COLOR
+  fctx.fill_cache = cache;
+#endif
+  fctx_set_color_bias(&fctx, 0);
+  fctx_set_fill_color(&fctx, settings.timeColor);
+  fctx_set_text_em_height(&fctx, font, geometry_em);
+  draw_string_ink_centered(&fctx, text, font, geometry_center_x, baseline,
+                           FTextAnchorBaseline);
+  fctx_deinit_context(&fctx);
+}
+
+// Do not retain font-measurement locals beneath the recursive path renderer.
+static __attribute__((noinline)) void update_geometry(
+    GRect bounds, ClockFace face, RegionEdge edge, int thickness) {
+  fctx_clear_fill_cache(&hours_cache);
+  fctx_clear_fill_cache(&minutes_cache);
+  geometry_bounds = bounds;
+  geometry_face = face;
+  geometry_hours_bold = settings.hoursBold;
+  geometry_minutes_bold = settings.minutesBold;
+  geometry_edge = edge;
+  geometry_thickness = thickness;
+  geometry_valid = true;
+
+  FContext fctx = {0};
+  int h_adjust = 0;
+#ifndef PBL_ROUND
+  if (edge == REGION_EDGE_LEFT) {
+    h_adjust += thickness / 2;
+  } else {
+    h_adjust -= thickness / 2;
+  }
+#endif
+  int v_margin = bounds.size.h / PBL_IF_ROUND_ELSE(16, 32);
+  int side_margin = bounds.size.w / PBL_IF_ROUND_ELSE(8, 24);
+  int avail_w = bounds.size.w - 2 * side_margin;
+#ifndef PBL_ROUND
+  avail_w -= thickness;
+#endif
+  geometry_em = fit_em(&fctx, face, avail_w, bounds.size.h - 2 * v_margin);
+  Block b;
+  measure_block(&fctx, face, geometry_em, &b);
+  fixed_t block_top = INT_TO_FIXED(bounds.origin.y) +
+                      (INT_TO_FIXED(bounds.size.h) - b.height) / 2;
+  geometry_hours_baseline = block_top + b.hours.top;
+  geometry_minutes_baseline =
+      geometry_hours_baseline - b.hours.bottom + b.row_gap + b.minutes.top;
+  geometry_center_x = INT_TO_FIXED(bounds.size.w / 2 + h_adjust);
 }
 
 static void update_clock_area_layer(Layer *l, GContext *ctx) {
@@ -305,69 +392,26 @@ static void update_clock_area_layer(Layer *l, GContext *ctx) {
   bounds = GRect(bounds.origin.x, top, bounds.size.w, bottom - top);
 #endif
 
-// initialize FCTX, the fancy 3rd party drawing library that all the cool kids
-// use
 #ifdef PBL_COLOR
   // leco looks awful with antialiasing; this must be set BEFORE
   // fctx_init_context, which is one of the functions the toggle swaps
   fctx_enable_aa(settings.clockFontId != FONT_SETTING_LECO);
 #endif
 
-  FContext fctx;
-  fctx_init_context(&fctx, ctx);
-
-  fctx_set_color_bias(&fctx, 0);
-  fctx_set_fill_color(&fctx, settings.timeColor);
-
   ClockFace face = current_face();
-
-  int h_adjust = 0;
-
-#ifndef PBL_ROUND
-  // for rectangular watches, adjust X position based on sidebar position
-  if (Sidebar_verticalEdge() == REGION_EDGE_LEFT) {
-    h_adjust += Sidebar_verticalThickness() / 2;
-  } else {
-    h_adjust -= Sidebar_verticalThickness() / 2;
+  RegionEdge edge = Sidebar_verticalEdge();
+  int thickness = Sidebar_verticalThickness();
+  if (!geometry_valid || !grect_equal(&geometry_bounds, &bounds) ||
+      geometry_face != face || geometry_hours_bold != settings.hoursBold ||
+      geometry_minutes_bold != settings.minutesBold || geometry_edge != edge ||
+      geometry_thickness != thickness) {
+    update_geometry(bounds, face, edge, thickness);
   }
-#endif
 
-  // the biggest text that fits inside the margins. height is the limit
-  // when the area is short (bottom widget on), width when it's tall
-  // rect: tight margins, there's plenty of room beside the sidebar.
-  // round: looser, the circle clips the corners
-  int v_margin = bounds.size.h / PBL_IF_ROUND_ELSE(16, 32);
-  int side_margin = bounds.size.w / PBL_IF_ROUND_ELSE(8, 24);
-  int avail_w = bounds.size.w - 2 * side_margin;
-#ifndef PBL_ROUND
-  avail_w -= Sidebar_verticalThickness();
-#endif
-
-  int em = fit_em(&fctx, face, avail_w, bounds.size.h - 2 * v_margin);
-
-  Block b;
-  measure_block(&fctx, face, em, &b);
-
-  // center the block vertically; the minutes row hangs below the hours
-  fixed_t block_top = INT_TO_FIXED(bounds.origin.y) +
-                      (INT_TO_FIXED(bounds.size.h) - b.height) / 2;
-  fixed_t hours_baseline = block_top + b.hours.top;
-  fixed_t minutes_baseline =
-      hours_baseline - b.hours.bottom + b.row_gap + b.minutes.top;
-
-  // each string gets its own fill so the AA renderer's transient
-  // coverage buffer only ever spans one line of digits
-  fixed_t center_x = INT_TO_FIXED(bounds.size.w / 2 + h_adjust);
-
-  fctx_set_text_em_height(&fctx, hours_font, em);
-  draw_string_ink_centered(&fctx, time_hours, hours_font, center_x,
-                           hours_baseline, FTextAnchorBaseline);
-
-  fctx_set_text_em_height(&fctx, minutes_font, em);
-  draw_string_ink_centered(&fctx, time_minutes, minutes_font, center_x,
-                           minutes_baseline, FTextAnchorBaseline);
-
-  fctx_deinit_context(&fctx);
+  draw_cached_string(ctx, time_hours, hours_font, geometry_hours_baseline,
+                      &hours_cache);
+  draw_cached_string(ctx, time_minutes, minutes_font, geometry_minutes_baseline,
+                      &minutes_cache);
 }
 
 void ClockArea_init(Window *window) {
@@ -388,6 +432,8 @@ void ClockArea_init(Window *window) {
 
 void ClockArea_deinit() {
   layer_destroy(clock_area_layer);
+  fctx_clear_fill_cache(&hours_cache);
+  fctx_clear_fill_cache(&minutes_cache);
 
   for (int f = 0; f < FACE_COUNT; f++) {
     set_face_loaded(f, false, false);
@@ -402,7 +448,11 @@ void ClockArea_redraw() {
   layer_mark_dirty(clock_area_layer);
 }
 
-void ClockArea_update_time(struct tm *time_info) {
+bool ClockArea_update_time(struct tm *time_info) {
+  char previous_hours[sizeof(time_hours)];
+  char previous_minutes[sizeof(time_minutes)];
+  memcpy(previous_hours, time_hours, sizeof(time_hours));
+  memcpy(previous_minutes, time_minutes, sizeof(time_minutes));
 
   // hours
   if (clock_is_24h_style()) {
@@ -415,4 +465,13 @@ void ClockArea_update_time(struct tm *time_info) {
 
   // minutes
   strftime(time_minutes, sizeof(time_minutes), "%M", time_info);
+  bool hours_changed = strcmp(previous_hours, time_hours) != 0;
+  bool minutes_changed = strcmp(previous_minutes, time_minutes) != 0;
+  if (hours_changed) {
+    fctx_clear_fill_cache(&hours_cache);
+  }
+  if (minutes_changed) {
+    fctx_clear_fill_cache(&minutes_cache);
+  }
+  return hours_changed || minutes_changed;
 }

@@ -13,6 +13,11 @@ var DEFAULT_WEATHER_PROVIDER = 'openmeteo';
 // giving up until the next scheduled update
 var MAX_FAILURES = 3;
 var currentFailures = 0;
+var requestInFlight = false;
+var queuedForceUpdate = false;
+var forceDelivery = false;
+var pendingDictionary = null;
+var lastDeliveredDictionary = {};
 
 // the watchface relaunches every time the user leaves an app, and both the
 // launch and the watch's hourly ping ask for weather; anything fetched more
@@ -70,6 +75,11 @@ function getSunTimes(pos) {
 var pendingSunTimes = null;
 
 function updateWeather(forceUpdate) {
+  if (requestInFlight) {
+    queuedForceUpdate = queuedForceUpdate || !!forceUpdate;
+    return;
+  }
+
   var weatherDisabled = window.localStorage.getItem('disable_weather') === 'yes';
   var sunDisabled = window.localStorage.getItem('disable_sun') === 'yes';
 
@@ -85,7 +95,36 @@ function updateWeather(forceUpdate) {
     return;
   }
 
+  requestInFlight = true;
+  forceDelivery = !!forceUpdate;
+  currentFailures = 0;
+  fetchWeather();
+}
+
+function finishUpdate() {
+  requestInFlight = false;
+  pendingDictionary = null;
+  pendingSunTimes = null;
+  currentFailures = 0;
+  if (queuedForceUpdate) {
+    queuedForceUpdate = false;
+    updateWeather(true);
+  }
+}
+
+function fetchWeather() {
+  var weatherDisabled = window.localStorage.getItem('disable_weather') === 'yes';
+  var sunDisabled = window.localStorage.getItem('disable_sun') === 'yes';
+  if (queuedForceUpdate || (weatherDisabled && sunDisabled)) {
+    finishUpdate();
+    return;
+  }
+
   userLocation.getPosition(function (pos) {
+    if (queuedForceUpdate) {
+      finishUpdate();
+      return;
+    }
     pendingSunTimes = sunDisabled ? null : getSunTimes(pos);
     console.log('Sun times: ' + JSON.stringify(pendingSunTimes));
 
@@ -93,6 +132,8 @@ function updateWeather(forceUpdate) {
       // sunrise/sunset alone don't need the weather service
       if(pendingSunTimes) {
         sendWeatherToPebble({});
+      } else {
+        finishUpdate();
       }
     } else {
       getCurrentWeatherProvider().getWeatherFromCoords(pos);
@@ -108,28 +149,57 @@ function retryAfterFailure(what) {
 
     // somewhere between 3 and 13 seconds from now
     setTimeout(function () {
-      updateWeather(true);
+      if (queuedForceUpdate) {
+        finishUpdate();
+      } else if (pendingDictionary) {
+        deliverWeather();
+      } else {
+        fetchWeather();
+      }
     }, Math.floor(Math.random() * 10000) + 3000);
   } else {
     console.log(what + ' failed, giving up');
-    currentFailures = 0;
+    finishUpdate();
   }
 }
 
 function locationError(err) {
+  console.log('Location lookup error: ' + JSON.stringify(err));
   retryAfterFailure('Location lookup');
 }
 
 function sendWeatherToPebble(dictionary) {
+  if (queuedForceUpdate) {
+    finishUpdate();
+    return;
+  }
   for (var key in pendingSunTimes) {
     dictionary[key] = pendingSunTimes[key];
   }
 
-  Pebble.sendAppMessage(dictionary,
+  pendingDictionary = {};
+  for (var field in dictionary) {
+    if (forceDelivery || dictionary[field] !== lastDeliveredDictionary[field]) {
+      pendingDictionary[field] = dictionary[field];
+    }
+  }
+  if (Object.keys(pendingDictionary).length === 0) {
+    window.localStorage.setItem(LAST_FETCH_KEY, String(Date.now()));
+    finishUpdate();
+    return;
+  }
+  deliverWeather();
+}
+
+function deliverWeather() {
+  Pebble.sendAppMessage(pendingDictionary,
     function(e) {
       console.log('Weather info sent to Pebble successfully!');
-      currentFailures = 0;
+      for (var key in pendingDictionary) {
+        lastDeliveredDictionary[key] = pendingDictionary[key];
+      }
       window.localStorage.setItem(LAST_FETCH_KEY, String(Date.now()));
+      finishUpdate();
     },
     function(e) {
       retryAfterFailure('Sending weather to Pebble');
@@ -140,11 +210,30 @@ function sendWeatherToPebble(dictionary) {
 // calls back with the response text, or null if the request failed
 var xhrRequest = function (url, type, callback) {
   var xhr = new XMLHttpRequest();
+  var completed = false;
+  var timeoutId = setTimeout(function () {
+    console.log('Weather request timed out');
+    complete(null);
+    xhr.abort();
+  }, 15000);
+  function complete(response) {
+    if (completed) {
+      return;
+    }
+    completed = true;
+    clearTimeout(timeoutId);
+    callback(response);
+  }
   xhr.onload = function () {
-    callback(this.status >= 200 && this.status < 300 ? this.responseText : null);
+    complete(this.status >= 200 && this.status < 300 ? this.responseText : null);
   };
   xhr.onerror = function () {
-    callback(null);
+    complete(null);
+  };
+  xhr.timeout = 15000;
+  xhr.ontimeout = function () {
+    console.log('Weather request timed out');
+    complete(null);
   };
   xhr.open(type, url);
   xhr.send();

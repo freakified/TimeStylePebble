@@ -23,7 +23,7 @@ static uint8_t weatherRefreshMinute;
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed);
 
-static void update_clock() {
+static bool update_clock() {
   time_t rawTime;
   struct tm* timeInfo;
 
@@ -43,8 +43,9 @@ static void update_clock() {
   timeInfo = localtime(&rawTime);
 #endif
 
-  ClockArea_update_time(timeInfo);
+  bool clockChanged = ClockArea_update_time(timeInfo);
   Sidebar_updateTime(timeInfo);
+  return clockChanged;
 }
 
 /* forces everything on screen to be redrawn -- perfect for keeping track of settings! */
@@ -69,6 +70,7 @@ static void redrawScreen() {
   update_clock();
 
   // update the sidebar
+  Sidebar_applySettings();
   Sidebar_redraw();
 
   StatusBar_redraw();
@@ -120,12 +122,14 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     }
   }
 
-  update_clock();
+  bool clockChanged = update_clock();
 
   // redraw all screen
   Sidebar_redraw();
   StatusBar_redraw(); // quiet time can toggle between ticks
-  ClockArea_redraw();
+  if (clockChanged) {
+    ClockArea_redraw();
+  }
 }
 
 static void bluetoothStateChanged(bool newConnectionState) {
@@ -147,22 +151,21 @@ static void bluetoothStateChanged(bool newConnectionState) {
 
   isPhoneConnected = newConnectionState;
 
-  Sidebar_redraw();
   StatusBar_redraw();
 }
 
-// force the sidebar and status bar to redraw any time the battery state changes
+// only regions containing a battery widget need a battery-state refresh
 static void batteryStateChanged(BatteryChargeState charge_state) {
-  Sidebar_redraw();
-  StatusBar_redraw();
+  Sidebar_redrawWidget(BATTERY_METER);
 }
 
 #ifdef PBL_HEALTH
 // heart rate readings arrive asynchronously; without this the heart rate
 // widget only refreshed on the minute tick, showing stale or no data
 static void healthEventHandler(HealthEventType event, void *context) {
-  if(event == HealthEventHeartRateUpdate && dynamicSettings.enableHeartRate) {
-    Sidebar_redraw();
+  if(event == HealthEventHeartRateUpdate && dynamicSettings.enableHeartRate &&
+     SidebarWidgets_refreshHeartRate()) {
+    Sidebar_redrawWidget(HEARTRATE);
   }
 }
 #endif
