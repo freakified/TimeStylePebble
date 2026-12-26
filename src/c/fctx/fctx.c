@@ -180,7 +180,100 @@ void edge_init(Edge* e, FPoint* top, FPoint* bottom) {
     }
 }
 
+void fctx_clear_fill_cache(FFillCache* cache) {
+    free(cache->data);
+    *cache = (FFillCache){0};
+}
+
+static void prepare_fill_cache(FContext* fctx, GRect bounds, bool antialiased) {
+    FFillCache* cache = fctx->fill_cache;
+    if (!cache || cache->attempted) {
+        return;
+    }
+    cache->attempted = true;
+    cache->bounds = bounds;
+    cache->antialiased = antialiased;
+    if (bounds.size.w <= 0 || bounds.size.h <= 0) {
+        return;
+    }
+    size_t pixels = (size_t)bounds.size.w * bounds.size.h;
+    size_t bytes = antialiased ? (pixels + 1) / 2 : (pixels + 7) / 8;
+    // Keep headroom for the original renderer and firmware text drawing.
+    if (heap_bytes_free() < bytes + 8192) {
+        APP_LOG(APP_LOG_LEVEL_WARNING, "fctx: insufficient heap for %u-byte fill cache",
+                (unsigned)bytes);
+        return;
+    }
+    cache->data = calloc(bytes, 1);
+    if (!cache->data) {
+        APP_LOG(APP_LOG_LEVEL_ERROR, "fctx: cannot allocate fill cache");
+    }
+}
+
+static void cache_fill_pixel(FFillCache* cache, int x, int y, uint8_t alpha) {
+    if (!cache || !cache->data) {
+        return;
+    }
+    size_t pixel = (size_t)(y - cache->bounds.origin.y) * cache->bounds.size.w +
+                   x - cache->bounds.origin.x;
+    if (cache->antialiased) {
+        cache->data[pixel / 2] |= alpha << ((pixel % 2) * 4);
+    } else if (alpha) {
+        cache->data[pixel / 8] |= 1 << (pixel % 8);
+    }
+}
+
+bool fctx_draw_cached_fill(GContext* gctx, const FFillCache* cache, GColor color) {
+    if (!cache->data) {
+        return false;
+    }
+    GBitmap* fb = graphics_capture_frame_buffer(gctx);
+    if (!fb) {
+        APP_LOG(APP_LOG_LEVEL_ERROR, "fctx: cannot capture framebuffer for cache");
+        return false;
+    }
+#ifndef PBL_COLOR
+    bool white = gcolor_equal(color, GColorWhite);
+    bool black = gcolor_equal(color, GColorBlack);
+#endif
+    for (int y = 0; y < cache->bounds.size.h; ++y) {
+        int row = cache->bounds.origin.y + y;
+        GBitmapDataRowInfo info = gbitmap_get_data_row_info(fb, row);
+#ifndef PBL_COLOR
+        uint8_t ink = white ? 0xff : black ? 0 : (row & 1) ? 0x55 : 0xaa;
+#endif
+        for (int x = 0; x < cache->bounds.size.w; ++x) {
+            int col = cache->bounds.origin.x + x;
+            if (col < info.min_x || col > info.max_x) {
+                continue;
+            }
+            size_t pixel = (size_t)y * cache->bounds.size.w + x;
+            uint8_t alpha = cache->antialiased
+                                ? (cache->data[pixel / 2] >> ((pixel % 2) * 4)) & 15
+                                : ((cache->data[pixel / 8] >> (pixel % 8)) & 1) * 8;
+            if (!alpha) {
+                continue;
+            }
+#ifdef PBL_COLOR
+            GColor dest = {.argb = info.data[col]};
+            dest.r = (color.r * alpha + dest.r * (8 - alpha) + 4) / 8;
+            dest.g = (color.g * alpha + dest.g * (8 - alpha) + 4) / 8;
+            dest.b = (color.b * alpha + dest.b * (8 - alpha) + 4) / 8;
+            info.data[col] = dest.argb;
+#else
+            uint8_t mask = 1 << (col % 8);
+            uint8_t* dest = info.data + col / 8;
+            *dest = (ink & mask) | (*dest & ~mask);
+#endif
+        }
+    }
+    graphics_release_frame_buffer(gctx, fb);
+    return true;
+}
+
 void fctx_init_context_bw(FContext* fctx, GContext* gctx) {
+
+    fctx->fill_cache = NULL;
 
     GBitmap* frameBuffer = graphics_capture_frame_buffer(gctx);
     if (frameBuffer) {
@@ -335,6 +428,8 @@ void fctx_end_fill_bw(FContext* fctx) {
     if (colMin < 0) colMin = 0;
     if (colMax >= fctx->flag_bounds.size.w) colMax = fctx->flag_bounds.size.w - 1;
 
+    prepare_fill_cache(fctx, GRect(colMin, rowMin, colMax - colMin + 1,
+                                  rowMax - rowMin + 1), false);
     GBitmap* fb = graphics_capture_frame_buffer(fctx->gctx);
 
     uint8_t* dest;
@@ -373,6 +468,7 @@ void fctx_end_fill_bw(FContext* fctx) {
             }
             *src &= ~mask;
             if (inside) {
+                cache_fill_pixel(fctx->fill_cache, col, row, 8);
 #if defined(PBL_ROUND)
                 if (col >= spanMin && col <= spanMax) {
                     *dest = color;
@@ -479,6 +575,7 @@ typedef struct FCoverage {
 
 void fctx_init_context_aa(FContext* fctx, GContext* gctx) {
 
+    fctx->fill_cache = NULL;
     GBitmap* frameBuffer = graphics_capture_frame_buffer(gctx);
     if (frameBuffer) {
         fctx->flag_bounds = gbitmap_get_bounds(frameBuffer);
@@ -704,6 +801,7 @@ void fctx_end_fill_aa(FContext* fctx) {
         return;
     }
     memset(cov.data, 0, (size_t)cov.w * cov.h);
+    prepare_fill_cache(fctx, GRect(colMin, rowMin, cov.w, cov.h), true);
 
     for (uint16_t k = 0; k < edge_count; ++k) {
         FEdgeRec* rec = fctx->edge_records + k;
@@ -735,6 +833,7 @@ void fctx_end_fill_aa(FContext* fctx) {
                 continue;
             }
             uint8_t a = clamp8(countBits(mask) + bias, 0, 8);
+            cache_fill_pixel(fctx->fill_cache, x, row, a);
             if (a) {
                 uint8_t* dest = fbRowInfo.data + x;
                 d.argb = *dest;

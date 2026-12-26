@@ -63,9 +63,20 @@ typedef struct FRect {
 struct FEdgeRec;
 struct FCircleRec;
 
+typedef struct {
+    uint8_t* data;
+    GRect bounds;
+    bool antialiased;
+    bool attempted;
+} FFillCache;
+
+void fctx_clear_fill_cache(FFillCache* cache);
+bool fctx_draw_cached_fill(GContext* gctx, const FFillCache* cache, GColor color);
+
 typedef struct FContext {
 	GContext* gctx;
 	GBitmap* flag_buffer;
+    FFillCache* fill_cache;
     GRect flag_bounds;
 #ifdef PBL_COLOR
     /* Deferred antialiased fill state (vendored change, see fctx.c):

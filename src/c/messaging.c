@@ -218,15 +218,27 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     const MessageField *field;
 
     if (t->key == MESSAGE_KEY_WeatherCondition) {
-      Weather_setCurrentCondition(tuple_int32(t));
-      weatherUpdated = true;
+      int condition = tuple_int32(t);
+      if (Weather_weatherInfo.currentCondition != condition ||
+          (condition >= 0 && !Weather_currentWeatherIcon)) {
+        Weather_setCurrentCondition(condition);
+        weatherUpdated = true;
+      }
     } else if (t->key == MESSAGE_KEY_WeatherForecastCondition) {
-      Weather_setForecastCondition(tuple_int32(t));
-      weatherUpdated = true;
+      int condition = tuple_int32(t);
+      if (Weather_weatherInfo.forecastCondition != condition ||
+          (condition >= 0 && !Weather_forecastWeatherIcon)) {
+        Weather_setForecastCondition(condition);
+        weatherUpdated = true;
+      }
     } else if ((field = find_field(s_weatherFields,
                                    ARRAY_LENGTH(s_weatherFields), t->key))) {
-      read_field(field, (uint8_t *)&Weather_weatherInfo, t);
-      weatherUpdated = true;
+      int *value = (int *)((uint8_t *)&Weather_weatherInfo + field->offset);
+      int received = (int)tuple_int32(t);
+      if (*value != received) {
+        *value = received;
+        weatherUpdated = true;
+      }
     } else if ((field = find_field(s_settingFields,
                                    ARRAY_LENGTH(s_settingFields), t->key))) {
       read_field(field, (uint8_t *)&settings, t);

@@ -5,4 +5,4 @@
 void ClockArea_init(Window* window);
 void ClockArea_deinit();
 void ClockArea_redraw();
-void ClockArea_update_time(struct tm* time_info);
+bool ClockArea_update_time(struct tm* time_info);
